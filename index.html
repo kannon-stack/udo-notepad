@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>$udo-N0tepad</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+    <script type="module" src="/src/main.ts" defer></script>
+  </head>
+  <body>
+    <div id="app">
+      <header class="titlebar">
+        <div class="brand">$udo-N0tepad</div>
+        <div class="title-actions">
+          <button id="btn-open">Open Folder</button>
+          <button id="btn-new">New File</button>
+          <button id="btn-save" title="Ctrl+S">Save</button>
+          <button id="btn-term">New Terminal</button>
+          <button id="btn-hw" disabled>Hardware</button>
+        </div>
+        <div id="status-pill" class="status-pill">checking host…</div>
+      </header>
+      <div class="workbench">
+        <aside class="sidebar">
+          <div class="sidebar-title">EXPLORER</div>
+          <div id="workspace-label" class="workspace-label">No folder open</div>
+          <div id="file-tree" class="file-tree"></div>
+        </aside>
+        <main class="center">
+          <div class="tabs" id="editor-tabs"></div>
+          <div id="editor" class="editor"></div>
+          <div id="desktop-pane" class="desktop-pane hidden">
+            <div id="desktop-screen"></div>
+            <button id="desktop-exit" title="Exit full screen (F11)">Exit full screen · F11</button>
+          </div>
+          <section class="terminal-dock">
+            <div class="terminal-tabs" id="terminal-tabs"></div>
+            <div id="terminal-stack" class="terminal-stack"></div>
+          </section>
+        </main>
+      </div>
+      <footer class="statusbar">
+        <span id="status-left">notepad</span>
+        <span id="status-right">$udo help</span>
+      </footer>
+    </div>
+
+    <div id="hw-modal" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-head">
+          <strong>VM Hardware</strong>
+          <button id="hw-close">Close</button>
+        </div>
+        <div id="hw-body" class="hw-body"></div>
+      </div>
+    </div>
+
+    <div id="first-run" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-head">
+          <strong>Host check</strong>
+        </div>
+        <pre id="first-run-body" class="first-run-body"></pre>
+        <div class="modal-actions">
+          <button id="btn-download-image">Download guest image</button>
+          <button id="first-run-close">Continue</button>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>
