@@ -1,5 +1,17 @@
 import { desktopShortcut } from "./desktopFullscreen";
 import { TerminalInput } from "./terminalInput";
+import {
+  FONTS,
+  THEMES,
+  UI_FONTS,
+  applyChrome,
+  fontStack,
+  loadAppearance,
+  normalizeAppearance,
+  saveAppearance,
+  themeById,
+  type Appearance,
+} from "./appearance";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -87,6 +99,22 @@ const tabs: TermTab[] = [];
 let activeTab: TermTab | null = null;
 let activeVm: string | null = null;
 let desktopRfb: RFB | null = null;
+const pendingPty = new Map<string, Uint8Array[]>();
+const pendingSerial = new Map<string, Uint8Array[]>();
+let appearance: Appearance = loadAppearance();
+
+function bufferBytes(store: Map<string, Uint8Array[]>, key: string, bytes: Uint8Array) {
+  const chunks = store.get(key) ?? [];
+  chunks.push(bytes);
+  store.set(key, chunks);
+}
+
+function flushBytes(store: Map<string, Uint8Array[]>, key: string, term: Terminal) {
+  const chunks = store.get(key);
+  if (!chunks) return;
+  for (const chunk of chunks) term.write(chunk);
+  store.delete(key);
+}
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -305,12 +333,7 @@ async function createHostTab() {
   const el = document.createElement("div");
   el.className = "term-view";
   $("terminal-stack").appendChild(el);
-  const term = new Terminal({
-    convertEol: true,
-    fontFamily: "Cascadia Code, Consolas, monospace",
-    fontSize: 13,
-    theme: { background: "#1e1e1e", foreground: "#d4d4d4" },
-  });
+  const term = new Terminal(terminalOptions());
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(el);
@@ -327,6 +350,7 @@ async function createHostTab() {
     input: new TerminalInput(),
   };
   tabs.push(tab);
+  flushBytes(pendingPty, ptyId, term);
   bindInput(tab);
   term.onResize(({ cols, rows }) => {
     if (tab.ptyId) void invoke("pty_resize", { id: tab.ptyId, cols, rows });
@@ -347,8 +371,15 @@ function bindInput(tab: TermTab) {
     queue = queue.then(async () => {
       for (const action of actions) {
         if (action.type === "echo") tab.term.write(action.text);
-        else if (action.type === "run") await runUdo(tab, action.text);
-        else if (tab.vmName) {
+        else if (action.type === "run") {
+          await runUdo(tab, action.text);
+          // Ask the host shell or guest console to reprint a prompt below local output.
+          if (tab.vmName) {
+            await invoke("vm_serial_write", { name: tab.vmName, data: b64encode("\r") });
+          } else if (tab.ptyId) {
+            await invoke("pty_write", { id: tab.ptyId, data: b64encode("\r") });
+          }
+        } else if (tab.vmName) {
           await invoke("vm_serial_write", { name: tab.vmName, data: b64encode(action.text) });
         } else {
           await invoke("pty_write", { id: tab.ptyId, data: b64encode(action.text) });
@@ -373,6 +404,7 @@ async function runUdo(tab: TermTab, raw: string) {
       write("$udo hardware [name]  configure a running or stopped VM");
       write("$udo image         download/verify the Debian guest image");
       write("$udo ls            list named VMs");
+      write("$udo settings      open theme and font settings");
       write("First boot: press Enter, skip or set timezone, then set the root password.");
       write("Then log in as root. Run $udo provision to create user udo and install SSH.");
       return;
@@ -458,6 +490,11 @@ async function runUdo(tab: TermTab, raw: string) {
       await openHardware(target);
       return;
     }
+    if (cmd === "settings") {
+      openSettings();
+      write("settings opened");
+      return;
+    }
     write(`unknown command: ${raw}`);
   } catch (err) {
     write(String(err));
@@ -473,12 +510,7 @@ async function attachVmTab(summary: VmSummary) {
   const el = document.createElement("div");
   el.className = "term-view";
   $("terminal-stack").appendChild(el);
-  const term = new Terminal({
-    convertEol: true,
-    fontFamily: "Cascadia Code, Consolas, monospace",
-    fontSize: 13,
-    theme: { background: "#1e1e1e", foreground: "#d4d4d4" },
-  });
+  const term = new Terminal(terminalOptions());
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(el);
@@ -497,6 +529,7 @@ async function attachVmTab(summary: VmSummary) {
   bindInput(tab);
   term.writeln(`$udo-N0tepad VM ${summary.name}  accel=${summary.accel ?? "?"}`);
   term.writeln("serial console attached. $udo desktop | $udo hardware | $udo halt");
+  flushBytes(pendingSerial, summary.name, term);
   activateTab(tab);
 }
 
@@ -547,7 +580,12 @@ async function openHardware(name: string) {
       <label>SSH forward</label><input id="hw-ssh" type="checkbox" ${cfg.sshForward ? "checked" : ""} />
       <label>Shared folder</label><input id="hw-share" />
     </div>
-    <div class="modal-actions" style="margin-top:12px">
+    <details>
+      <summary>Live QEMU state</summary>
+      <pre id="hw-live" class="hint"></pre>
+    </details>
+  `;
+  $("hw-actions").innerHTML = `
       <button id="hw-save">Save config</button>
       <button id="hw-pause">Pause</button>
       <button id="hw-resume">Resume</button>
@@ -561,8 +599,6 @@ async function openHardware(name: string) {
       <button id="hw-force">Force off</button>
       <button id="hw-usb-attach">USB attach</button>
       <button id="hw-iso-live">Attach ISO</button>
-    </div>
-    <pre id="hw-live" class="hint"></pre>
   `;
   const running = data.summary.running;
   $("hw-info").textContent = `${name} · ${running ? "Running" : "Stopped"}. Stop the VM before disk growth or snapshots. Saved configuration applies on next start.`;
@@ -571,7 +607,7 @@ async function openHardware(name: string) {
   $<HTMLInputElement>("hw-boot").value = cfg.bootOrder;
   $<HTMLInputElement>("hw-share").value = cfg.sharedFolder ?? "";
   $<HTMLInputElement>("hw-disk").disabled = running;
-  for (const button of Array.from(body.querySelectorAll<HTMLButtonElement>("button:not(#hw-save)"))) {
+  for (const button of Array.from($("hw-actions").querySelectorAll<HTMLButtonElement>("button:not(#hw-save)"))) {
     button.disabled = button.id.startsWith("hw-snap") ? running : !running;
   }
   $("hw-modal").classList.remove("hidden");
@@ -626,14 +662,101 @@ async function openHardware(name: string) {
   };
 }
 
+function terminalOptions() {
+  const theme = themeById(appearance.theme);
+  return {
+    convertEol: true,
+    fontFamily: fontStack(appearance.font),
+    fontSize: appearance.fontSize,
+    theme: theme.terminal,
+  };
+}
+
+function registerThemes() {
+  for (const theme of THEMES) {
+    monaco.editor.defineTheme(theme.monaco, {
+      base: theme.monacoBase,
+      inherit: true,
+      rules: [],
+      colors: theme.monacoColors,
+    });
+  }
+}
+
+function applyAppearance(next: Appearance) {
+  appearance = normalizeAppearance(next);
+  saveAppearance(appearance);
+  applyChrome(appearance);
+  const theme = themeById(appearance.theme);
+  monaco.editor.setTheme(theme.monaco);
+  if (editor) {
+    editor.updateOptions({
+      fontFamily: fontStack(appearance.font),
+      fontSize: appearance.fontSize,
+    });
+  }
+  for (const tab of tabs) {
+    tab.term.options.fontFamily = fontStack(appearance.font);
+    tab.term.options.fontSize = appearance.fontSize;
+    tab.term.options.theme = theme.terminal;
+    tab.fit.fit();
+  }
+  renderSettings();
+}
+
+function renderSettings() {
+  const list = $("theme-list");
+  list.replaceChildren();
+  for (const theme of THEMES) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `theme-card${theme.id === appearance.theme ? " active" : ""}`;
+    button.dataset.theme = theme.id;
+    const swatch = document.createElement("div");
+    swatch.className = "theme-swatch";
+    for (const color of [theme.chrome.bg, theme.chrome.bg2, theme.chrome.accent, theme.chrome.text]) {
+      const chip = document.createElement("span");
+      chip.style.background = color;
+      swatch.appendChild(chip);
+    }
+    const label = document.createElement("span");
+    label.textContent = theme.label;
+    button.append(swatch, label);
+    button.onclick = () => applyAppearance({ ...appearance, theme: theme.id });
+    list.appendChild(button);
+  }
+  const font = $("settings-font") as HTMLSelectElement;
+  if (!font.options.length) {
+    for (const item of FONTS) font.add(new Option(item.label, item.id));
+  }
+  font.value = appearance.font;
+  const uiFont = $("settings-ui-font") as HTMLSelectElement;
+  if (!uiFont.options.length) {
+    for (const item of UI_FONTS) uiFont.add(new Option(item.label, item.id));
+  }
+  uiFont.value = appearance.uiFont;
+  const size = $("settings-size") as HTMLInputElement;
+  size.value = String(appearance.fontSize);
+  $("settings-size-value").textContent = String(appearance.fontSize);
+}
+
+function openSettings() {
+  renderSettings();
+  $("settings-modal").classList.remove("hidden");
+}
+
 async function boot() {
+  appearance = loadAppearance();
+  applyChrome(appearance);
+  registerThemes();
   editor = monaco.editor.create($("editor"), {
     value: "# $udo-N0tepad\n\nOpen a folder, edit files, then type `$udo vm work` in the terminal.\n",
     language: "markdown",
-    theme: "vs-dark",
+    theme: themeById(appearance.theme).monaco,
     automaticLayout: true,
     minimap: { enabled: false },
-    fontSize: 14,
+    fontFamily: fontStack(appearance.font),
+    fontSize: appearance.fontSize,
   });
   window.addEventListener("unhandledrejection", (event) => report(event.reason));
   savedVersion = editor.getModel()!.getAlternativeVersionId();
@@ -658,6 +781,11 @@ async function boot() {
   $("btn-save").onclick = () => void saveFile();
   $("btn-term").onclick = () => void createHostTab();
   $("btn-hw").onclick = () => activeVm && void openHardware(activeVm);
+  $("btn-settings").onclick = () => openSettings();
+  $("settings-close").onclick = () => $("settings-modal").classList.add("hidden");
+  $("settings-font").onchange = () => applyAppearance({ ...appearance, font: ($("settings-font") as HTMLSelectElement).value as Appearance["font"] });
+  $("settings-ui-font").onchange = () => applyAppearance({ ...appearance, uiFont: ($("settings-ui-font") as HTMLSelectElement).value as Appearance["uiFont"] });
+  $("settings-size").oninput = () => applyAppearance({ ...appearance, fontSize: Number(($("settings-size") as HTMLInputElement).value) });
   $("hw-close").onclick = () => $("hw-modal").classList.add("hidden");
   $("first-run-close").onclick = () => $("first-run").classList.add("hidden");
   $("btn-download-image").onclick = async () => {
@@ -692,12 +820,16 @@ async function boot() {
       if (activeVm === payload.name && !$("hw-modal").classList.contains("hidden")) void openHardware(payload.name);
     });
     await listen<{ id: string; data: string }>("pty-data", (event) => {
+      const bytes = b64decode(event.payload.data);
       const tab = tabs.find((t) => t.ptyId === event.payload.id);
-      tab?.term.write(b64decode(event.payload.data));
+      if (tab) tab.term.write(bytes);
+      else bufferBytes(pendingPty, event.payload.id, bytes);
     });
     await listen<{ name: string; data: string }>("serial-data", (event) => {
+      const bytes = b64decode(event.payload.data);
       const tab = tabs.find((t) => t.vmName === event.payload.name);
-      tab?.term.write(b64decode(event.payload.data));
+      if (tab) tab.term.write(bytes);
+      else bufferBytes(pendingSerial, event.payload.name, bytes);
     });
   } catch {
     $("status-pill").textContent = "open the desktop app for terminals and VMs";

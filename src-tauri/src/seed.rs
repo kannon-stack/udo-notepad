@@ -22,7 +22,7 @@ hostname: {hostname}
 fqdn: {hostname}
 manage_etc_hosts: true
 ssh_pwauth: false
-disable_root: true
+disable_root: false
 packages:
   - openssh-server
   - sudo

@@ -126,6 +126,13 @@ mod tests {
         let result = vm_action(&new_map(), "../outside", "pause", None);
         assert_eq!(result.unwrap_err(), validate_name("../outside").unwrap_err());
     }
+
+    #[test]
+    fn vnc_display_stays_in_the_qemu_range() {
+        let display = free_vnc_display().expect("a free VNC display");
+        assert!((1..100).contains(&display), "{display}");
+        assert!(TcpListener::bind(("127.0.0.1", 5900 + display)).is_ok());
+    }
 }
 
 fn vm_dir(name: &str) -> PathBuf {
@@ -233,6 +240,17 @@ fn free_port() -> Result<u16, String> {
     Ok(listener.local_addr().map_err(|e| e.to_string())?.port())
 }
 
+fn free_vnc_display() -> Result<u16, String> {
+    // QEMU treats the VNC value as a display number and binds 5900+display.
+    // Ephemeral ports minus 5900 produce huge display numbers and the wrong port.
+    for display in 1..100u16 {
+        if TcpListener::bind(("127.0.0.1", 5900 + display)).is_ok() {
+            return Ok(display);
+        }
+    }
+    Err("no VNC display available".into())
+}
+
 fn running_ram(map: &HashMap<String, RunningVm>) -> u32 {
     map.values().map(|vm| vm.config.ram_mb).sum()
 }
@@ -266,7 +284,7 @@ pub fn start_vm(app: AppHandle, running: VmMap, name: &str) -> Result<VmSummary,
     };
     let qmp_port = free_port()?;
     let serial_port = free_port()?;
-    let vnc_display = free_port()?.checked_sub(5900).ok_or("no VNC display available")?;
+    let vnc_display = free_vnc_display()?;
     let vnc_ws_port = free_port()?;
 
     let mut args: Vec<String> = vec![
@@ -596,13 +614,29 @@ fn qemu_img_snapshots(name: &str) -> Result<String, String> {
 
 fn qemu_img_snapshot(name: &str, flag: &str, snap: &str) -> Result<String, String> {
     let qemu_img = find_qemu_img().ok_or("qemu-img.exe not found")?;
+    let disk = disk_path(name).display().to_string();
+    if flag == "-c" || flag == "-d" {
+        // The hardware dialog uses one slot. qemu-img allows duplicate tags, and
+        // deleting by tag then removes only one of them.
+        loop {
+            let listed = qemu_img_snapshots(name)?;
+            if !listed.lines().any(|line| line.split_whitespace().nth(1) == Some(snap)) {
+                break;
+            }
+            let deleted = Command::new(&qemu_img)
+                .args(["snapshot", "-d", snap, &disk])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !deleted.status.success() {
+                return Err(String::from_utf8_lossy(&deleted.stderr).to_string());
+            }
+        }
+        if flag == "-d" {
+            return Ok(format!("disk snapshot {flag} {snap}"));
+        }
+    }
     let output = Command::new(qemu_img)
-        .args([
-            "snapshot",
-            flag,
-            snap,
-            &disk_path(name).display().to_string(),
-        ])
+        .args(["snapshot", flag, snap, &disk])
         .output()
         .map_err(|e| e.to_string())?;
     if !output.status.success() {

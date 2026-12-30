@@ -30,6 +30,11 @@ pub fn spawn(app: AppHandle, map: PtyMap, cols: u16, rows: u16) -> Result<String
         .map_err(|e| e.to_string())?;
     let mut cmd = CommandBuilder::new("powershell.exe");
     cmd.arg("-NoLogo");
+    cmd.arg("-NoProfile");
+    cmd.arg("-NoExit");
+    cmd.arg("-Command");
+    // PSReadLine redraws the prompt with absolute cursor moves and wipes local $udo output.
+    cmd.arg("Remove-Module PSReadLine -ErrorAction SilentlyContinue");
     cmd.env("TERM", "xterm-256color");
     let child = pair
         .slave

@@ -17,6 +17,7 @@
           <button id="btn-save" title="Ctrl+S">Save</button>
           <button id="btn-term">New Terminal</button>
           <button id="btn-hw" disabled>Hardware</button>
+          <button id="btn-settings">Settings</button>
         </div>
         <div id="status-pill" class="status-pill">checking host…</div>
       </header>
@@ -52,6 +53,32 @@
           <button id="hw-close">Close</button>
         </div>
         <div id="hw-body" class="hw-body"></div>
+        <div id="hw-actions" class="modal-actions"></div>
+      </div>
+    </div>
+
+    <div id="settings-modal" class="modal hidden">
+      <div class="modal-card settings-card">
+        <div class="modal-head">
+          <strong>Settings</strong>
+          <button id="settings-close">Close</button>
+        </div>
+        <div class="settings-body">
+          <div class="settings-label">Theme</div>
+          <div id="theme-list" class="theme-list"></div>
+          <label class="settings-row">Editor font
+            <select id="settings-font"></select>
+          </label>
+          <label class="settings-row size">Font size
+            <input id="settings-size" type="range" min="10" max="24" step="1" />
+            <span id="settings-size-value">14</span>
+          </label>
+          <label class="settings-row">Interface font
+            <select id="settings-ui-font"></select>
+          </label>
+          <div id="settings-preview" class="settings-preview">$udo-N0tepad
+The quick brown fox jumps over 13 lazy VMs.</div>
+        </div>
       </div>
     </div>
 

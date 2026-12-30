@@ -13,6 +13,8 @@ For a standalone Windows executable, run `npm run tauri build -- --no-bundle` an
 
 Use New File for a blank note and Ctrl+S to save. Saving an untitled file opens its folder in Explorer. Open Folder switches workspaces; expand a folder to see files. The app asks before discarding unsaved edits.
 
+Settings holds the theme and fonts. Choose Cursor Dark, Light, Nord, Solarized Dark, Dracula, or High Contrast, then set the editor font, font size, and interface font. The choice is saved on this machine. `$udo settings` opens the same dialog.
+
 ## Commands
 
 Enter commands at the start of a fresh line in the app terminal, not in Cursor. `$udo help` lists them. Ordinary commands go to PowerShell or the selected VM's serial console.
@@ -25,6 +27,7 @@ Enter commands at the start of a fresh line in the app terminal, not in Cursor. 
 - `$udo provision` send the setup commands after logging in as root
 - `$udo image` download the Debian guest image
 - `$udo ls` list VMs
+- `$udo settings` open theme and font settings
 
 Default isolation: NAT only, no host folder share, clipboard off.
 
